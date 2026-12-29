@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { accounts, compute, ordinary, rules, sameRule, targets } from "./budget.mjs";
 
 const keyPath = "admin/gateway-keys";
+const minute = 60_000;
 const managementError = "请在网关为一把单独的管理 Key 开启本机管理权限，再刷新此页。";
 
 function readFile(file, fallback) {
@@ -163,7 +164,21 @@ export function controller(dir, api) {
   let lastError = "";
   let revision = 0;
   let nextCheck = 0;
-  async function refresh(command) {
+  let nextFullRead = 0;
+
+  async function readAccounts(config, background, now) {
+    // kept=1 保留整窗估算，直接使用 Magpie 从请求响应等来源更新的额度。
+    if (background && config?.total && now < nextFullRead) {
+      const cached = accounts((await api("quotas?kept=1")).data);
+      if (cached.some(card => card.id === config.accountId && card.available)) return cached;
+    }
+    const cards = accounts((await api("quotas")).data);
+    nextFullRead = now + 10 * minute;
+    return cards;
+  }
+
+  async function refresh(command, background) {
+    const started = Date.now();
     const state = await recover(load());
     const config = state.config;
     if (command && command.revision !== revision) throw Error("设置已经更新，请刷新后再操作。");
@@ -185,7 +200,7 @@ export function controller(dir, api) {
       return refresh();
     }
     const keys = await getKeys();
-    const cards = accounts((await api("quotas")).data);
+    const cards = await readAccounts(config, background, started);
     const choices = {
       accounts: cards.map(({ id, label, used, reset, available, estimate, prior }) =>
         ({ id, label, used, reset, available, estimate, prior })),
@@ -204,7 +219,7 @@ export function controller(dir, api) {
     await commit(state, entries, next);
     if (command || config?.reset !== next.reset) revision++;
     last = { ...choices, active: true, ids: next.ids, accountId: next.accountId, view };
-    nextCheck = Math.min(week.reset + 1000, Date.now() + (view.caps ? 600000 : 60000));
+    nextCheck = Math.min(week.reset + 1000, started + minute);
   }
 
   let queue = Promise.resolve();
@@ -213,11 +228,12 @@ export function controller(dir, api) {
       const state = load();
       if (background && ((!state.config && !state.pending && !state.releasing) || Date.now() < nextCheck)) return;
       try {
-        await refresh(command);
+        await refresh(command, background);
         lastError = "";
       } catch (error) {
         lastError = error.message;
-        nextCheck = Date.now() + 60000;
+        nextCheck = Date.now() + minute;
+        nextFullRead = 0;
         if (command) throw error;
       }
       return snapshot();
@@ -230,5 +246,10 @@ export function controller(dir, api) {
     const { config } = load();
     return { ...last, active: !!config, revision, error: lastError };
   }
-  return { run, snapshot };
+  function checkDelay() {
+    const remaining = nextCheck - Date.now();
+    return remaining > 0 ? Math.min(remaining, minute) : 15_000;
+  }
+
+  return { run, snapshot, checkDelay };
 }

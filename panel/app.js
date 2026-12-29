@@ -169,7 +169,7 @@ function render(result) {
   el("stop").hidden = !active;
   notice(data.error || (!ready ? "当前网关没有可用的 Codex 周窗口。请在登录订阅的 Magpie 网关启用插件。" : ""));
   el("foot").textContent = active && view ? "上次同步 " + when(view.synced) +
-    (view.caps ? " · 每 10 分钟自动更新" : " · 每分钟检查估算") :
+    (view.caps ? " · 每分钟自动校准" : " · 每分钟检查估算") :
     "仅管理 codex/* 和 chatgpt-api/* 的周限额。";
   if (!ready) return;
   const account = el("account");

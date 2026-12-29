@@ -95,10 +95,13 @@ async function start(port) {
     server.once("listening", () => {
       server.off("error", onError);
       if (retryDelay) console.info(`magpie-week-split: 端口 ${port} 已恢复`);
-      const tick = () => app.run(null, true).catch(() => {});
-      // 只有取得端口的宿主才同步，避免两个宿主同时写入限额。
-      const timer = setInterval(tick, 15000);
-      server.once("close", () => clearInterval(timer));
+      // 等本轮结束再定时，慢请求不会积压，正常时每分钟启动一轮。
+      const tick = async () => {
+        await app.run(null, true).catch(() => {});
+        if (server.listening) timer = setTimeout(tick, app.checkDelay());
+      };
+      let timer = setTimeout(tick, app.checkDelay());
+      server.once("close", () => clearTimeout(timer));
       resolve();
     });
     listen();
