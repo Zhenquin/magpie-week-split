@@ -190,7 +190,7 @@ export function controller(dir, api) {
       accounts: cards.map(({ id, label, used, reset, available, estimate, prior }) =>
         ({ id, label, used, reset, available, estimate, prior })),
       keys: keys.filter(k => ordinary(k) && (!k.off || config?.ids.includes(k.id)))
-        .map(({ id, name }) => ({ id, name })),
+        .map(({ id, name, lan }) => ({ id, name, lan })),
     };
     if (!config && !command) {
       last = { ...choices, active: false };

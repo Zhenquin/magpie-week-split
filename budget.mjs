@@ -28,7 +28,8 @@ export function accounts(cards) {
 }
 
 export function ordinary(k) {
-  return !!k.id && !k.group && !k.admin && !k.readOnly && !k.browser && !k.lan &&
+  // 默认共享密钥也有独立的 ID 和限额，使用同一把密钥的客户端合并计量。
+  return !!k.id && !k.group && !k.admin && !k.readOnly && !k.browser &&
     !k.library && !k.usage && !k.memory && !k.expiresAt && !k.issuerId;
 }
 

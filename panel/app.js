@@ -21,9 +21,10 @@ const colors = ["var(--blue)", "var(--teal)", "#b48af5", "#e59b4c", "#d6779c", "
 
 function nameOf(id) {
   const row = data.keys.find(k => k.id === id);
-  if (!row?.name) return id;
-  const duplicate = data.keys.some(k => k.name === row.name && k.id !== id);
-  return duplicate ? row.name + " · " + id.slice(-6) : row.name;
+  if (!row) return id;
+  const duplicate = row.name && data.keys.some(k => k.name === row.name && k.id !== id);
+  const label = duplicate ? row.name + " · " + id.slice(-6) : row.name || id;
+  return row.lan ? label + "（共享密钥）" : label;
 }
 
 function drawKeys() {
@@ -129,7 +130,7 @@ function preview() {
     " 将解除插件的周限额，本周已用金额仍会扣除。";
   let hint;
   if (!ids.length) {
-    hint = data.keys.length ? "点击「添加 Key」选择参与分配的网关密钥。" : "请先在网关中创建并启用独立的普通 Key。";
+    hint = data.keys.length ? "点击「添加 Key」选择参与分配的网关密钥。" : "请先在网关中启用普通 Key 或默认共享密钥。";
   } else if (!total) {
     const threshold = view?.guard ?? Math.min(100, Math.ceil(used + 5));
     hint = "先共用额度，分别记账。账号用到 " + threshold +
@@ -138,6 +139,9 @@ function preview() {
     hint = previewBudget.limited ? "已用和预留金额无法转出，实际限额已按余额调整。" :
       (ids.length > 2 ? "调整比例时，优先从最后一项补差。" : "");
     hint += "金额按 API 价估算，周重置后自动均分。";
+  }
+  if (data.keys.some(k => k.lan && ids.includes(k.id))) {
+    hint += "使用同一把共享密钥的客户端共用这份预算。";
   }
   el("help").textContent = hint;
   notice(data.error || (!account.available ? "账号周窗口暂时不可用，请刷新。" : ""));
