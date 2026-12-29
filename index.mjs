@@ -67,28 +67,51 @@ export function service(app) {
 }
 
 let starting;
-function start(port) {
+async function start(port) {
   // Magpie 的插件宿主以当前配置目录启动，管理请求始终发往回环地址。
   const dir = process.cwd();
   const gatewayPort = Number(process.env.MAGPIE_ADDR?.match(/:(\d+)$/)?.[1]) || 3425;
   const app = controller(dir, gateway(dir, gatewayPort));
   const server = service(app);
-  return new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, "127.0.0.1", () => {
+  await new Promise((resolve, reject) => {
+    let retryDelay = 0;
+    const listen = () => server.listen(port, "127.0.0.1");
+    function onError(error) {
+      if (error.code !== "EADDRINUSE") {
+        if (!retryDelay) return reject(error);
+        starting = undefined;
+        console.error("magpie-week-split: 重试失败", error.message);
+        return;
+      }
+      // 旧宿主仍在处理请求时，先让新宿主完成加载，后台等待原端口释放。
+      if (!retryDelay) {
+        console.warn(`magpie-week-split: 端口 ${port} 忙，正在后台重试`);
+        resolve();
+      }
+      retryDelay = retryDelay ? Math.min(retryDelay * 2, 5000) : 250;
+      setTimeout(listen, retryDelay).unref();
+    }
+    server.on("error", onError);
+    server.once("listening", () => {
+      server.off("error", onError);
+      if (retryDelay) console.info(`magpie-week-split: 端口 ${port} 已恢复`);
       const tick = () => app.run(null, true).catch(() => {});
-      // 命令行短暂拉起的插件宿主也会加载模块，等宿主稳定后再执行后台同步。
+      // 只有取得端口的宿主才同步，避免两个宿主同时写入限额。
       const timer = setInterval(tick, 15000);
       server.once("close", () => clearInterval(timer));
-      resolve(server);
+      resolve();
     });
+    listen();
   });
 }
 
 export default {
   id: "magpie-week-split",
   async server(_input, options) {
-    starting ??= start(Number(options?.port) || 3597);
+    starting ??= start(Number(options?.port) || 3597).catch(error => {
+      starting = undefined;
+      throw error;
+    });
     await starting;
     return {};
   },
