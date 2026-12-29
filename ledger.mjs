@@ -26,6 +26,25 @@ function matchActivity(line, incoming, delta, sampled) {
   };
 }
 
+// 已经被旧版本算在成员名下的百分点，只转移一次。保留各把 Key 的
+// 原始金额、待结算消费和它们之间的分摊比例。
+function applyOpening(lines, start, opening) {
+  const initial = start > 0 ? opening.initial : 0;
+  const shared = { openingCost: opening.raw, weighted: initial, points: initial ? start : 0 };
+  const missing = opening.weight - initial;
+  const points = sum(lines, "points");
+  const settled = sum(lines, "weighted") - sum(lines, "pending");
+  if (missing <= 0 || points <= 0 || settled <= 0) {
+    return { shared, moved: 0, pending: Math.max(0, missing) };
+  }
+  const ratio = missing / (settled + missing);
+  const moved = points * ratio;
+  for (const line of lines) line.points *= 1 - ratio;
+  shared.weighted += missing;
+  shared.points += moved;
+  return { shared, moved, pending: 0 };
+}
+
 export function settle(week, entries, previous, start, batch) {
   const saved = previous?.ledger;
   const rows = new Map(saved?.rows.map(([id, line]) => [id, { ...line }]));
@@ -80,6 +99,13 @@ export function settle(week, entries, previous, start, batch) {
   const delta = used - last;
   let outside = saved?.outside || 0;
   let other = (saved?.other || 0) + batch.other;
+  let shared = saved?.shared && { ...saved.shared };
+  if (!shared && batch.opening) {
+    const opening = applyOpening(lines, start, batch.opening);
+    shared = opening.shared;
+    outside += opening.moved;
+    other += opening.pending;
+  }
   let unsettled = saved?.unsettled || 0;
   const weight = sum(lines, "pending") + other;
   // 额度头可能先于请求结算到达，先留一轮等待用量落盘。
@@ -93,7 +119,12 @@ export function settle(week, entries, previous, start, batch) {
         line.points += change * line.pending / weight;
         line.pending = 0;
       }
-      outside += change * other / weight;
+      const publicPoints = change * other / weight;
+      outside += publicPoints;
+      if (shared) {
+        shared.weighted += other;
+        shared.points += publicPoints;
+      }
       other = 0;
       unsettled = 0;
     } else {
@@ -104,13 +135,15 @@ export function settle(week, entries, previous, start, batch) {
   return {
     cursor: batch.cursor, seen: Array.from(batch.seen || []),
     used, outside, other, unsettled, foreign, approximate, rows: [...rows],
+    ...(shared && { shared }),
   };
 }
 
 export function measuredTotal(ledger, minPoints = 5) {
   const lines = ledger.rows.map(([, line]) => line);
-  const points = sum(lines, "points");
+  // 公共消费与成员消费共用整周分母。仅有百分比、没有金额的外部用量仍只扣余额。
+  const points = sum(lines, "points") + (ledger.shared?.points || 0);
   if (points <= 0 || points < minPoints - 1e-8) return 0;
-  const settled = sum(lines, "weighted") - sum(lines, "pending");
+  const settled = sum(lines, "weighted") - sum(lines, "pending") + (ledger.shared?.weighted || 0);
   return settled > 0 ? settled * 100 / points : 0;
 }

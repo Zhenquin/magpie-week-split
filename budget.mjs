@@ -23,7 +23,8 @@ export function accounts(cards) {
       Number.isFinite(used) && used >= 0 && used <= 100 && reset > Date.now();
     const h = w.holds;
     const estimate = h?.priced && h.cost > 0 && Number.isFinite(h.cost) && !h.asOf ? h.cost : 0;
-    results.push({ id, label, used, reset, available, estimate, prior: !!h?.prevAt, plan: card.plan || "",
+    const since = !h?.prevAt && !h?.asOf ? Date.parse(h?.since) : NaN;
+    results.push({ id, label, used, reset, since, available, estimate, prior: !!h?.prevAt, plan: card.plan || "",
       account: "codex/" + card.user, window: w.name });
   }
   return results;

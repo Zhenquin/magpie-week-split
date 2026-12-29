@@ -43,7 +43,11 @@ function fixture(t, plan = "ChatGPT Pro") {
       const count = Number(params.get("limit"));
       if (!cursor) {
         const offset = Number(params.get("offset"));
-        return { rows: feed.slice().reverse().slice(offset, offset + count), total: feed.length };
+        const period = params.get("period");
+        const [from, until] = period.split("..").map(Date.parse);
+        const rows = period.includes("..") ?
+          feed.filter(r => Date.parse(r.t) >= from && Date.parse(r.t) < until) : feed;
+        return { rows: rows.slice().reverse().slice(offset, offset + count), total: rows.length };
       }
       if (cursor === "expired") throw Object.assign(Error("expired"), { status: 410 });
       const start = cursor === "now" ? feed.length : Number(cursor.slice(1));
@@ -110,7 +114,8 @@ test("v1.2.2 upgrade keeps the 0.01/99.99 split, seed, history, native cost and 
   assert.deepEqual(JSON.parse(fs.readFileSync(backup)).config, next);
   const restarted = await f.open().run();
   assert.equal(lines(restarted).b.points, 3);
-  assert.equal(f.calls.filter(c => c.includes("period=")).length, 1);
+  assert.equal(f.calls.filter(c => c.includes("period=last:")).length, 1);
+  assert.equal(f.calls.filter(c => c.includes("..")).length, 1);
   assert.ok(!f.calls.some(c => c.endsWith("/limit-key")));
   f.week.used = 5;
   f.keys[1].usedAll[0].cost += 70;
@@ -119,6 +124,132 @@ test("v1.2.2 upgrade keeps the 0.01/99.99 split, seed, history, native cost and 
   close(after.view.total, 196.3451432 * 0.5 * 20);
   assert.equal(f.saved().seed, 0);
   assert.equal(f.keys[1].limit.since, since);
+});
+
+test("v2.0.0 repair includes both pre-enrolment intervals exactly once, preserving pending and shares", async t => {
+  const f = fixture(t, business);
+  const prior = 46.399748;
+  const cost = 210.1572368;
+  const fast = { tier_sent: "priority" };
+  f.week.holds = { priced: true, since: iso(Date.now() - 2 * minute), cost: 5131.139696 };
+  f.row("b", 500, { ...fast, t: iso(Date.now() - 2 * minute - 1) });
+  f.row("b", 90, { ...fast, t: iso(Date.now() - minute), providerAccount: "other" });
+  f.row("b", 80, { ...fast, t: iso(Date.now() - minute), origin: "session" });
+  f.row("b", 15.9007784, { ...fast, t: iso(Date.now() - minute) });
+  f.row("b", prior - 15.9007784, { ...fast, t: iso(Date.now() - 10_000) });
+  await f.app.run(f.start(0, { shares: [0.01, 99.99] }));
+  f.keys[0].limit.since = iso(Date.now() - 30_000);
+  f.row("b", cost, fast);
+  f.keys[1].usedAll[0].cost = cost;
+  f.week.used = 5;
+  const previous = f.saved();
+  previous.ledger.used = 5;
+  previous.ledger.cursor = "c" + f.feed.length;
+  delete previous.ledger.shared;
+  Object.assign(previous.ledger.rows[1][1], {
+    raw: cost, weighted: cost / 2, factor: 0.5, points: 5,
+  });
+  f.save(previous);
+  f.next();
+  f.row("b", 6, fast);
+  f.keys[1].usedAll[0].cost += 6;
+  const s = await f.open().run();
+  assert.equal(s.error, "");
+  const ledger = s.view.ledger;
+  close(ledger.shared.openingCost, prior);
+  close(ledger.outside, 5 * prior / (prior + cost));
+  close(ledger.outside + lines(s).b.points, 5);
+  close(s.view.total, 2565.569848);
+  close(lines(s).b.pending, 3);
+  close(lines(s).b.raw, cost + 6);
+  assert.deepEqual(s.view.shares, [0.01, 99.99]);
+  // 百分点先按百万分之一分配，再按万分之一美元写入原生限额。
+  assert.ok(Math.abs(s.view.caps[1] - (5131.139696 - prior) * 0.9999) < 0.0001);
+  const restarted = await f.open().run();
+  assert.deepEqual(restarted.view.caps, s.view.caps);
+  assert.equal(f.calls.filter(c => c.includes("..")).length, 1);
+  f.week.used = 6;
+  const after = await f.app.run();
+  close(after.view.total, (prior + cost + 6) * 0.5 * 100 / 6);
+  close(lines(after).b.points + after.view.ledger.outside, 6);
+  close(lines(after).b.pending, 0);
+});
+
+test("a nonzero starting percentage already covers earlier consumption, then resets next week", async t => {
+  const f = fixture(t);
+  f.week.used = 20;
+  f.row("a", 200, { t: iso(Date.now() - minute) });
+  await f.app.run(f.start());
+  f.row("b", 50);
+  f.keys[1].usedAll[0].cost = 50;
+  f.week.used = 25;
+  const state = await f.app.run();
+  assert.equal(state.view.total, 1000);
+  assert.equal(state.view.ledger.shared.points, 20);
+  assert.equal(state.view.pool, 80);
+  assert.deepEqual(state.view.caps, [400, 400]);
+  f.week.resetsAt = iso(Date.parse(f.week.resetsAt) + 7 * day);
+  f.week.used = 0;
+  f.keys[1].usedAll[0].cost = 0;
+  const fresh = await f.app.run();
+  assert.equal(fresh.view.ledger.shared?.openingCost || 0, 0);
+  assert.equal(fresh.view.pool, 100);
+});
+
+test("a later joining key's earlier activity stays public and cannot be deducted twice", async t => {
+  const f = fixture(t);
+  const state = await f.app.run(f.start(0, { ids: ["a"], shares: [100] }));
+  f.row("a", 40);
+  f.row("b", 10);
+  f.keys[0].usedAll[0].cost = 40;
+  f.week.used = 5;
+  f.next();
+  const both = await f.app.run(f.start(state.revision));
+  assert.equal(both.view.ledger.outside, 1);
+  assert.equal(lines(both).a.points, 4);
+  assert.equal(lines(both).b.points, 0);
+  assert.deepEqual(both.view.caps, [495, 495]);
+  assert.equal((await f.open().run()).view.ledger.outside, 1);
+});
+
+test("historical paging is bounded, commits once and avoids advancing the feed on partial data", async t => {
+  const f = fixture(t);
+  for (let i = 0; i < 2300; i++) f.row("a", 0.01, { t: iso(Date.now() - minute) });
+  await f.app.run(f.start());
+  f.row("a", 27);
+  f.keys[0].usedAll[0].cost = 27;
+  f.week.used = 5;
+  const first = await f.app.run();
+  assert.match(first.error, /正在核对/);
+  assert.equal(f.saved().ledger.cursor, "c2300");
+  assert.equal(f.calls.filter(c => c.includes("..")).length, 4);
+  const next = await f.app.run();
+  close(next.view.ledger.shared.openingCost, 23);
+  close(next.view.ledger.outside, 2.3);
+  close(next.view.total, 1000);
+  assert.equal(f.saved().ledger.cursor, "c2301");
+  assert.equal(f.calls.filter(c => c.includes("..")).length, 5);
+});
+
+test("a late pre-enrolment request in both the history and feed is counted once, even after retry", async t => {
+  const f = fixture(t, business);
+  await f.app.run(f.start());
+  f.row("b", 20, { t: iso(Date.now() - 1), tier_sent: "priority" });
+  f.row("a", 40);
+  f.keys[0].usedAll[0].cost = 40;
+  f.week.used = 5;
+  const failing = controller(f.dir, async (url, body) => {
+    if (body?.key === "b") throw Error("write failed");
+    return f.api(url, body);
+  }, f.prices);
+  assert.match((await failing.run()).error, /write failed/);
+  assert.equal(f.saved().ledger.cursor, "c0");
+  assert.equal(f.saved().ledger.shared, undefined);
+  const s = await f.open().run();
+  close(s.view.ledger.shared.weighted, 10);
+  close(s.view.ledger.outside, 1);
+  close(s.view.total, 1000);
+  close(lines(s).a.points, 4);
 });
 
 test("simultaneous Standard and Fast consume equal weekly points during the Business promotion", async t => {

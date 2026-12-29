@@ -34,6 +34,10 @@ function renderRates(view) {
   if (active) text += " 临时规则优先，" + rule.model + " · " + rule.tier + " · " + rule.multiple + "×。";
   if (view.ledger.approximate) text += " 本周部分明细缺失或有修订，已按可用记录估算。";
   if (view.ledger.foreign) text += " 已排除其他账号的 " + amount(view.ledger.foreign) + " 估价。";
+  if (view.ledger.shared?.openingCost) {
+    text += " 加入分配前的 " + amount(view.ledger.shared.openingCost) + " 估价已计入公共用量。";
+  }
+  if (view.source === "按周用量校准") text += " 整周金额按标准速度折算，Key 上限按 API 估价显示。";
   el("rateStatus").textContent = text;
   el("custom").checked = active;
   el("model").value = rule?.model || "*";
@@ -172,7 +176,7 @@ function preview() {
   const usageNote = el("accountUsage");
   usageNote.hidden = !view?.ledger;
   if (view?.ledger) {
-    usageNote.textContent = "启用前 " + pct(view.start) + " · 其他用量约 " + pct(view.ledger.outside) +
+    usageNote.textContent = "公共用量约 " + pct(view.start + view.ledger.outside) +
       (view.ledger.unsettled ? " · 待归属 " + pct(view.ledger.unsettled) : "") +
       (previewBudget ? " · 参与分配 " + pct(previewBudget.pool) : "");
   }
