@@ -1,5 +1,6 @@
 const el = id => document.getElementById(id);
-const amount = value => "$" + value.toLocaleString("en-US", { maximumFractionDigits: 2 });
+const amount = value => "$" + value.toLocaleString("en-US", { maximumFractionDigits: value < 0.01 ? 4 : 2 });
+const pct = value => Number(value.toFixed(3)) + "%";
 const when = time => new Date(time).toLocaleString("zh-CN", {
   month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
 });
@@ -9,6 +10,57 @@ let data = {};
 let busy = false;
 let confirming = false;
 let edited = false;
+let ruleChanged = false;
+
+function ruleEdit() {
+  if (!ruleChanged) return undefined;
+  if (!el("custom").checked) return null;
+  return {
+    model: el("model").value.trim().toLowerCase(), tier: el("tier").value,
+    multiple: el("multiple").valueAsNumber, until: el("until").valueAsNumber,
+  };
+}
+
+function renderRates(view) {
+  ruleChanged = false;
+  el("rates").hidden = !view?.ledger;
+  if (!view?.ledger) return;
+  const sync = view.rates;
+  let text = sync.at ? "上次同步 Magpie 倍率表 " + when(sync.at) + "。" : "当前使用内置倍率。";
+  if (sync.failed) text += "上次下载失败，将自动重试。";
+  if (view.businessUntil > Date.now()) text += " Business 的 Fast 暂按 1× 计至 2026-12-31（UTC）。";
+  const rule = view.override;
+  const active = rule?.until > Date.now();
+  if (active) text += " 临时规则优先，" + rule.model + " · " + rule.tier + " · " + rule.multiple + "×。";
+  if (view.ledger.approximate) text += " 本周部分明细缺失或有修订，已按可用记录估算。";
+  if (view.ledger.foreign) text += " 已排除其他账号的 " + amount(view.ledger.foreign) + " 估价。";
+  el("rateStatus").textContent = text;
+  el("custom").checked = active;
+  el("model").value = rule?.model || "*";
+  el("tier").value = rule?.tier || "priority";
+  el("multiple").value = rule?.multiple ?? 1;
+  el("until").value = new Date(active ? rule.until : view.reset).toISOString().slice(0, 16);
+}
+
+function detailFor(row, line, budget, index, reserved) {
+  const detail = row.querySelector(".detail");
+  detail.hidden = !budget?.limits;
+  if (detail.hidden) return;
+  const info = line?.latest;
+  const text = document.createElement("strong");
+  text.textContent = "已分摊 " + pct(line?.points || 0) + " / " + pct(budget.limits[index]);
+  const free = budget.available[index];
+  if (free !== null) text.textContent += " · 可用约 " + pct(free);
+  const extra = [];
+  if (line?.pending) extra.push("待校准");
+  if (reserved) extra.push("预留 " + amount(reserved));
+  if (info) {
+    const speed = info.tier === "priority" ? "Fast" : info.tier === "ultrafast" ? "Ultrafast" : "标准";
+    const rate = info.fallback ? "按估价" : speed + " " + (info.multiple ?? 1) + "×";
+    extra.push("最近 " + info.model + " " + rate + (info.inferred ? "（推算）" : ""));
+  }
+  detail.replaceChildren(text, extra.length ? " · " + extra.join(" · ") : "");
+}
 
 function notice(text) {
   el("notice").textContent = text || "";
@@ -85,7 +137,7 @@ function preview() {
   const account = data.accounts?.find(a => a.id === el("account").value);
   const view = data.active ? data.view : null;
   el("budget").hidden = !account?.available || (data.active && !view);
-  if (!account) return;
+  if (!account || (data.active && !view)) return;
   const used = view?.used ?? account.used;
   const reset = view?.reset ?? account.reset;
   const manual = Number(el("seed").value) || 0;
@@ -98,17 +150,32 @@ function preview() {
   el("seedBox").hidden = !!view?.caps || !!account.estimate;
 
   const usage = new Map(view?.inactive);
+  const prior = new Map(view?.inactive);
   const held = new Map();
   data.ids?.forEach((id, i) => {
     usage.set(id, view.spent[i]);
+    prior.set(id, view.prior[i]);
     held.set(id, view.reserved[i]);
   });
   const spent = ids.map(id => usage.get(id) || 0);
   const reserved = ids.map(id => held.get(id) || 0);
   for (const id of ids) usage.delete(id);
   const removed = sum([...usage.values()]);
-  const previewBudget = total > 0 && ids.length ?
-    allocate(total, view?.start ?? used, used, shares, spent, reserved, removed) : null;
+  const lines = new Map(view?.ledger?.rows);
+  let previewBudget;
+  if (ids.length && view?.ledger) {
+    previewBudget = quotaBudget(total, view.start, shares, ids, spent, reserved, view.ledger,
+      !!manual || view.source === "临时预算");
+  } else if (ids.length && total > 0) {
+    previewBudget = allocate(total, view?.start ?? used, used, shares, spent, reserved, removed);
+  }
+  const usageNote = el("accountUsage");
+  usageNote.hidden = !view?.ledger;
+  if (view?.ledger) {
+    usageNote.textContent = "启用前 " + pct(view.start) + " · 其他用量约 " + pct(view.ledger.outside) +
+      (view.ledger.unsettled ? " · 待归属 " + pct(view.ledger.unsettled) : "") +
+      (previewBudget ? " · 参与分配 " + pct(previewBudget.pool) : "");
+  }
   ids.forEach((id, i) => {
     const segment = el("segments").children[i];
     segment.style.width = shares[i] + "%";
@@ -119,10 +186,14 @@ function preview() {
     slider.value = shares[i];
     const input = row.querySelector(".ratio input");
     if (document.activeElement !== input) input.value = shares[i];
-    const cap = previewBudget?.caps[i];
+    const cap = previewBudget?.caps?.[i];
     row.querySelector(".cost").textContent = cap === undefined ?
       (view ? "已用 " + amount(spent[i]) : "等待采样") :
       (view ? "已用 " + amount(spent[i]) + " / " : "预计上限 ") + amount(cap);
+    if (prior.get(id) && cap !== undefined) {
+      row.querySelector(".cost").textContent += " · 当前原生上限 " + amount(Math.max(0.0001, cap - prior.get(id)));
+    }
+    detailFor(row, lines.get(id), previewBudget, i, reserved[i]);
   });
   const removedKeys = data.ids?.filter(id => !ids.includes(id)) || [];
   el("changeNote").hidden = !removedKeys.length;
@@ -138,17 +209,25 @@ function preview() {
   } else {
     hint = previewBudget.limited ? "已用和预留金额无法转出，实际限额已按余额调整。" :
       (ids.length > 2 ? "调整比例时，优先从最后一项补差。" : "");
-    hint += "金额按 API 价估算，周重置后自动均分。";
+    hint += view?.ledger ? "按实际周用量和请求权重估算，金额为 API 估价。周重置后自动均分。" :
+      "金额按 API 价估算，周重置后自动均分。";
   }
+  if (view && !view.ledger) hint += "当前网关缺少增量明细，沿用旧版金额分配。";
   if (data.keys.some(k => k.lan && ids.includes(k.id))) {
     hint += "使用同一把共享密钥的客户端共用这份预算。";
   }
   el("help").textContent = hint;
-  notice(data.error || (!account.available ? "账号周窗口暂时不可用，请刷新。" : ""));
-  const unchanged = !manual && ids.length === data.ids?.length &&
+  const custom = el("custom").checked;
+  el("ruleFields").hidden = el("ruleHint").hidden = !custom;
+  const rule = ruleEdit();
+  const invalid = rule && (rule.until <= Date.now() || !/^(\*|[a-z0-9][a-z0-9._-]{0,79})$/.test(rule.model) ||
+    el("ruleFields").querySelector(":invalid"));
+  notice(data.error || (!account.available ? "账号周窗口暂时不可用，请刷新。" :
+    invalid ? "请检查临时规则的模型、倍率和截止时间。" : ""));
+  const unchanged = !manual && !ruleChanged && ids.length === data.ids?.length &&
     ids.every((id, i) => id === data.ids[i] && shares[i] === view.shares[i]);
   el("save").disabled = busy || !account.available || !validShares(shares, ids.length) ||
-    !el("seed").validity.valid || (data.active && (unchanged || !!data.error));
+    !el("seed").validity.valid || !!invalid || (data.active && (unchanged || !!data.error));
   el("save").textContent = data.active ? "保存分配" : "启用分配";
 }
 
@@ -160,7 +239,7 @@ function render(result) {
   el("emergency").textContent = "解除分配";
   const active = data.active;
   const view = data.view;
-  const ready = data.accounts?.length > 0;
+  const ready = data.accounts?.length > 0 && (!active || !!view);
   el("state").textContent = data.error ? "待检查" : !active ? "未启用" : view?.caps ? "自动分配中" : "采样中";
   el("state").className = "badge " + (data.error || (active && !view?.caps) ? "wait" : active ? "on" : "");
   el("accountBox").hidden = !ready;
@@ -179,6 +258,7 @@ function render(result) {
   ids = [...(data.ids || [])];
   shares = [...(view?.shares || [])];
   el("seed").value = "";
+  renderRates(view);
   drawKeys();
   preview();
 }
@@ -204,7 +284,7 @@ async function submit(action) {
   try {
     const result = action ? await request("apply", {
       action, revision: data.revision, accountId: el("account").value,
-      ids, shares,
+      ids, shares, override: ruleEdit(),
       seed: el("seedBox").hidden ? undefined : Number(el("seed").value),
     }) : await request("refresh");
     busy = false;
@@ -230,6 +310,7 @@ function change() {
 }
 
 el("seed").oninput = change;
+el("rates").oninput = () => { ruleChanged = true; change(); };
 el("addKey").onchange = () => {
   const id = el("addKey").value;
   if (!id || ids.includes(id)) return;
@@ -261,7 +342,7 @@ setInterval(async () => {
   if (busy || edited || confirming || document.hidden || !data.active) return;
   try {
     const result = await request("status");
-    if (!busy && !edited && !confirming && !document.activeElement?.closest("#rows") &&
+    if (!busy && !edited && !confirming && !document.activeElement?.closest("#rows, #ruleFields") &&
         (result.revision !== data.revision || result.error !== data.error || result.view?.synced !== data.view?.synced)) {
       render(result);
     }

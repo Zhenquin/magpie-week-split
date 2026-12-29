@@ -25,6 +25,7 @@
       <div><span>下次重置</span><strong id="reset"></strong></div>
     </div>
     <div class="track"><div id="bar"></div></div>
+    <p id="accountUsage" hidden></p>
   </section>
   <section id="budget" hidden>
     <div class="head">
@@ -38,6 +39,7 @@
       <div class="member">
         <div class="name"><i></i><span></span></div>
         <span class="cost"></span>
+        <div class="detail" hidden></div>
         <input class="slider" type="range" min="0" max="100" step="0.01">
         <label class="ratio"><input type="number" min="0.01" max="100" step="0.01" inputmode="decimal">%</label>
         <button class="remove" title="移出分配">×</button>
@@ -48,6 +50,18 @@
     <label id="seedBox" hidden>初始整周预算（可选，按 API 价估算）
       <input id="seed" type="number" min="0.01" step="0.01" max="100000000" placeholder="留空自动采样，单位为美元">
     </label>
+    <details id="rates" hidden>
+      <summary>订阅倍率与校准</summary>
+      <p id="rateStatus"></p>
+      <label><input id="custom" type="checkbox"> 临时指定此账号的速度倍率</label>
+      <div id="ruleFields" hidden>
+        <label>模型（* 代表全部）<input id="model" required maxlength="80" autocomplete="off" value="*"></label>
+        <label>速度<select id="tier"><option value="priority">Fast</option><option value="ultrafast">Ultrafast</option></select></label>
+        <label>相对标准档的倍率<input id="multiple" required type="number" min="0.1" max="32" step="0.01" value="1"></label>
+        <label>截止时间（UTC）<input id="until" required type="datetime-local"></label>
+      </div>
+      <p id="ruleHint" hidden>保存后对新请求生效。取消勾选并保存可提前结束。</p>
+    </details>
     <div class="actions">
       <button id="stop" class="link danger" hidden>解除分配</button>
       <button id="save" class="primary" disabled>启用分配</button>

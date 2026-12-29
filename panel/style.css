@@ -52,14 +52,24 @@ select:disabled { color:var(--muted); cursor:default; opacity:1; }
 .member {
   display:grid;
   grid-template-columns:minmax(110px, 1fr) minmax(90px, 1.12fr) 82px 26px;
-  grid-template-areas:"name slider ratio remove" "cost slider ratio remove";
+  grid-template-areas:"name slider ratio remove" "cost slider ratio remove" "detail detail detail detail";
   column-gap:16px; align-items:center; padding:15px 0;
 }
 .member + .member { border-top:1px solid var(--line); }
 .name { grid-area:name; display:flex; align-items:center; gap:8px; font-weight:600; }
 .name i { background:var(--key); width:9px; height:9px; border-radius:50%; flex-shrink:0; }
 .name span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
-.cost { grid-area:cost; font-size:12px; margin:3px 0 0 17px; color:var(--muted); overflow-wrap:anywhere; }
+.cost, .detail { font-size:12px; margin:3px 0 0 17px; color:var(--muted); overflow-wrap:anywhere; }
+.cost { grid-area:cost; }
+.detail { grid-area:detail; }
+.detail strong { color:var(--ink); font-weight:550; }
+#accountUsage, #rates { font-size:13px; line-height:1.65; color:var(--muted); margin:12px 0 0; }
+#rates p { margin:6px 0; overflow-wrap:anywhere; }
+#rates summary { cursor:pointer; font-weight:550; color:var(--ink); }
+#custom { vertical-align:middle; margin:0 4px 2px 0; }
+#ruleFields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin:10px 0; }
+#ruleFields input, #ruleFields select { display:block; width:100%; min-width:0; margin-top:4px; border:1px solid var(--line); background:var(--sub); border-radius:8px; padding:7px; }
+#ruleFields label { min-width:0; }
 .ratio { grid-area:ratio; display:flex; align-items:center; justify-content:center; gap:3px; padding:6px 8px 6px 3px;
   color:var(--muted); background:var(--sub); border:1px solid var(--line); border-radius:8px; }
 .ratio:focus-within { border-color:var(--blue); }
@@ -81,7 +91,8 @@ select:disabled { color:var(--muted); cursor:default; opacity:1; }
 #foot { margin:0 2px; font-size:12px; }
 @media (max-width:560px) {
   .member { grid-template-columns:minmax(0,1fr) 78px 24px; column-gap:10px;
-    grid-template-areas:"name ratio remove" "cost ratio remove" "slider slider slider"; padding:12px 0 7px; }
+    grid-template-areas:"name ratio remove" "cost ratio remove" "detail detail detail" "slider slider slider"; padding:12px 0 7px; }
+  #ruleFields { grid-template-columns:1fr; }
   .slider { margin:5px 0 0; }
   #addKey { width:116px; padding:6px 7px; }
   #budget .head { gap:8px; }

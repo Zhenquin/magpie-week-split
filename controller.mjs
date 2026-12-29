@@ -3,6 +3,8 @@ import path from "node:path";
 import http from "node:http";
 import { isDeepStrictEqual } from "node:util";
 import { accounts, compute, ordinary, rules, sameRule, targets } from "./budget.mjs";
+import { activityReader, CatchingUp } from "./feed.mjs";
+import { rateStore } from "./rates.mjs";
 
 const keyPath = "admin/gateway-keys";
 const minute = 60_000;
@@ -40,7 +42,11 @@ export function gateway(dir, port) {
         res.on("error", reject);
         res.on("end", () => {
           if (res.statusCode === 401 || res.statusCode === 403) return reject(Error(managementError));
-          if (res.statusCode !== 200) return reject(Error("网关返回 HTTP " + res.statusCode + "，请检查密钥与限额。"));
+          if (res.statusCode !== 200) {
+            const error = Error("网关返回 HTTP " + res.statusCode + "，请检查密钥与限额。");
+            error.status = res.statusCode;
+            return reject(error);
+          }
           try {
             resolve(JSON.parse(data));
           } catch {
@@ -55,9 +61,24 @@ export function gateway(dir, port) {
   };
 }
 
-export function controller(dir, api) {
+export function controller(dir, api, prices = rateStore(dir)) {
   const file = path.join(dir, "week-split.json");
-  const load = () => readFile(file, {});
+  function load() {
+    const state = readFile(file, {});
+    const config = state.config;
+    if (config?.version != null && (config.version !== 2 || !config.ledger?.cursor)) {
+      throw Error("分配状态版本不兼容或缺少游标，已暂停写入。");
+    }
+    return state;
+  }
+  const activity = activityReader(api);
+  function backupV1() {
+    try {
+      fs.copyFileSync(file, path.join(dir, "week-split.v1.bak.json"), fs.constants.COPYFILE_EXCL);
+    } catch (error) {
+      if (error.code !== "EEXIST") throw Error("无法备份旧版分配状态，已暂停升级。");
+    }
+  }
   function save(data) {
     const tmp = file + ".tmp-" + process.pid;
     fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
@@ -157,7 +178,15 @@ export function controller(dir, api) {
       await recover(load());
       throw error;
     }
-    if (releasing.length) await finishRelease({ config: next, releasing });
+    if (releasing.length) {
+      // 新配置已经提交，解除旧限额失败时也应令旧页面的编辑失效。
+      try {
+        await finishRelease({ config: next, releasing });
+      } catch (error) {
+        revision++;
+        throw error;
+      }
+    }
   }
 
   let last = null;
@@ -212,10 +241,22 @@ export function controller(dir, api) {
       return;
     }
     if (command && command.action !== "save") throw Error("未知操作，请刷新。");
-    const week = cards.find(c => c.id === (config?.accountId ?? command?.accountId));
+    const candidates = cards.filter(c => c.id === (config?.accountId ?? command?.accountId));
+    if (candidates.length > 1) throw Error("检测到重复的订阅账号，请检查 Magpie 中的账号列表。");
+    const week = candidates[0];
     if (!week?.available) throw Error("找不到可用的 Codex 周窗口。请在持有订阅的网关上打开此插件。");
-    const entries = targets(keys, command?.ids ?? config?.ids, week.account, config);
-    const { next, view } = compute(week, entries, config, command ?? {});
+    if (config && command?.accountId && command.accountId !== config.accountId) {
+      throw Error("订阅账号已变化，请重新打开页面。");
+    }
+    // 额度查询可能刚刚推进了账号窗口，跨周时重新获取新窗口的原生累计。
+    const currentKeys = config && week.reset > config.reset + 300_000 ? await getKeys() : keys;
+    const entries = targets(currentKeys, command?.ids ?? config?.ids, week.account, config);
+    await prices.loadCatalog();
+    const rates = prices.current();
+    const batch = await activity(week, entries, config, rates);
+    const { next, view } = compute(week, entries, config, command ?? {}, batch);
+    view.rates = { at: rates.at, failed: rates.failed };
+    if (config && !config.ledger && next.ledger) backupV1();
     await commit(state, entries, next);
     if (command || config?.reset !== next.reset) revision++;
     last = { ...choices, active: true, ids: next.ids, accountId: next.accountId, view };
@@ -225,14 +266,15 @@ export function controller(dir, api) {
   let queue = Promise.resolve();
   function run(command, background = false) {
     const task = queue.then(async () => {
-      const state = load();
-      if (background && ((!state.config && !state.pending && !state.releasing) || Date.now() < nextCheck)) return;
       try {
+        if (background && Date.now() < nextCheck) return;
+        const state = load();
+        if (background && !state.config && !state.pending && !state.releasing) return;
         await refresh(command, background);
         lastError = "";
       } catch (error) {
         lastError = error.message;
-        nextCheck = Date.now() + minute;
+        nextCheck = Date.now() + (error instanceof CatchingUp ? 5000 : minute);
         nextFullRead = 0;
         if (command) throw error;
       }
@@ -243,8 +285,12 @@ export function controller(dir, api) {
   }
 
   function snapshot() {
-    const { config } = load();
-    return { ...last, active: !!config, revision, error: lastError };
+    try {
+      const { config } = load();
+      return { ...last, active: !!config, revision, error: lastError };
+    } catch (error) {
+      return { revision, error: error.message };
+    }
   }
   function checkDelay() {
     const remaining = nextCheck - Date.now();

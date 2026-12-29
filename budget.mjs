@@ -1,4 +1,6 @@
-import { allocate, equalShares, validShares } from "./allocation.mjs";
+import { allocate, equalShares, quotaBudget, validShares } from "./allocation.mjs";
+import { measuredTotal, settle } from "./ledger.mjs";
+import { business, businessEnd, overrideFor } from "./rates.mjs";
 import { createHash } from "node:crypto";
 
 const weekNames = new Set(["7 days", "weekly", "week", "7d", "168 hours"]);
@@ -21,7 +23,7 @@ export function accounts(cards) {
       Number.isFinite(used) && used >= 0 && used <= 100 && reset > Date.now();
     const h = w.holds;
     const estimate = h?.priced && h.cost > 0 && Number.isFinite(h.cost) && !h.asOf ? h.cost : 0;
-    results.push({ id, label, used, reset, available, estimate, prior: !!h?.prevAt,
+    results.push({ id, label, used, reset, available, estimate, prior: !!h?.prevAt, plan: card.plan || "",
       account: "codex/" + card.user, window: w.name });
   }
   return results;
@@ -91,8 +93,10 @@ function percentages(members, previous, changes, rollover) {
   return shares;
 }
 
-export function compute(week, entries, previous, changes = {}) {
+export function compute(week, entries, previous, changes = {}, batch) {
   if (!week?.available) throw Error("无法读取 Codex 的有效周窗口，等待网关更新。");
+  if (previous && week.reset < previous.reset - 300000) throw Error("周窗口读数过旧，等待下次同步。");
+  if (previous?.ledger && !batch) throw Error("用量明细不可用，已保留原来的额度。");
   const rollover = previous && Math.abs(week.reset - previous.reset) > 300000;
   const start = previous ? (rollover ? 0 : previous.start) : week.used;
   const members = entries.filter(t => !t.removed);
@@ -100,7 +104,8 @@ export function compute(week, entries, previous, changes = {}) {
   const history = new Map(rollover ? [] : previous?.history);
   for (const t of entries) {
     const s = t.status;
-    if (!s || s.unread || s.unpriced || s.resetUnknown || !Number.isFinite(s.cost) || s.cost < 0) {
+    if (!s || s.unread || s.unpriced || s.resetUnknown || !Number.isFinite(s.cost) || s.cost < 0 ||
+        !Number.isFinite(s.reservedCost ?? 0) || s.reservedCost < 0) {
       throw Error(t.name + " 缺少有效用量或模型价格，请检查 Magpie 的用量记录。");
     }
     if (t.removed) {
@@ -120,9 +125,18 @@ export function compute(week, entries, previous, changes = {}) {
   const delta = week.used - start;
   const seed = changes.seed ?? (rollover ? 0 : previous?.seed ?? 0);
   if (!Number.isFinite(seed) || seed < 0 || seed > 100000000) throw Error("请输入有效的初始金额。");
+  const override = overrideFor(changes.override, previous?.override, Date.now());
+  const ledger = batch ? settle(week, entries, rollover ? null : previous, start, batch) : null;
   let total = week.estimate;
   let source = week.prior ? "上周估算" : "整窗估算";
-  if (!total && delta >= 5 && totalSpent > 0) {
+  const guard = Math.min(100, Math.ceil(start + 5));
+  // 其他使用者也可能触发采样上限。有本组样本时避免卡在 5%。
+  const atGuard = ledger && ledger.used >= guard && !total && !seed && !previous?.total;
+  const measured = ledger && measuredTotal(ledger, atGuard ? 0 : 5);
+  if (measured) {
+    total = measured;
+    source = "按周用量校准";
+  } else if (!ledger && !total && delta >= 5 && totalSpent > 0) {
     // 如果本周开始时尚无 Magpie 日志，用启用以来相同时间段的两项读数。
     total = totalSpent * 100 / delta;
     source = "按已用量推算";
@@ -133,26 +147,36 @@ export function compute(week, entries, previous, changes = {}) {
   }
   if (!Number.isFinite(total) || total < 0) throw Error("整窗估算异常。");
 
-  const guard = Math.min(100, Math.ceil(start + 5));
   const makeRule = values => ({
     period: "account", account: week.account, accountWindow: week.window, models: scope, ...values,
   });
-  const allocation = total ? allocate(total, start, week.used, shares, spent, reserved, removed) :
-    { pool: null, caps: null, limited: false };
+  let allocation = { pool: null, caps: null, limited: false };
+  if (ledger) {
+    allocation = quotaBudget(total, start, shares, ids, spent, reserved, ledger, source === "临时预算");
+  } else if (total) {
+    allocation = allocate(total, start, week.used, shares, spent, reserved, removed);
+  }
   if (!total) source = "采样中";
   const next = {
     accountId: week.id, ids, reset: week.reset, start, shares, history: [...history],
+    ...(ledger && { version: 2, ledger }),
+    ...(override && { override }),
     seed: source === "临时预算" ? seed : 0, total,
     rules: members.map((_, i) => {
       if (!allocation.caps) return makeRule({ usedPct: guard });
       // 0 代表不限额。旧计量已在本周份额中扣除，仅写入当前计量窗口的上限。
       const amount = allocation.caps[i] - prior[i];
-      return makeRule({ cost: Math.max(0.0001, Math.round(amount * 10000) / 10000) });
+      if (!Number.isFinite(amount) || amount < -1e-7) throw Error("限额换算异常，已暂停写入。");
+      const exhausted = ledger && (allocation.remaining[i] <= 0.000001 || ledger.used >= 100);
+      const units = exhausted ? Math.floor(amount * 10000) : Math.round(amount * 10000);
+      return makeRule({ cost: Math.max(0.0001, units / 10000) });
     }),
   };
   const view = {
-    source, shares, total, ...allocation, spent, reserved, inactive, guard, start,
-    used: week.used, reset: week.reset, synced: Date.now(),
+    source, shares, total, ...allocation, spent, reserved, inactive, prior, guard, start,
+    used: ledger?.used ?? week.used, reset: week.reset, synced: Date.now(),
+    override, businessUntil: business(week.plan) ? businessEnd : 0,
+    ledger: ledger ? { ...ledger, cursor: undefined, seen: undefined } : null,
   };
   return { next, view };
 }

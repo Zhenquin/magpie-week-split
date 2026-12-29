@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import { controller, gateway } from "./controller.mjs";
+import { rateStore } from "./rates.mjs";
 
 const read = file => fs.readFileSync(new URL(file, import.meta.url), "utf8");
 
@@ -57,8 +58,8 @@ export function service(app) {
         body += part;
         if (body.length > 1024 * 1024) return json(413, {});
       }
-      const { action, revision, ids, accountId, shares, share, seed } = JSON.parse(body);
-      return json(200, await app.run({ action, revision, ids, accountId, shares, share, seed }));
+      const { action, revision, ids, accountId, shares, share, seed, override } = JSON.parse(body);
+      return json(200, await app.run({ action, revision, ids, accountId, shares, share, seed, override }));
     } catch (error) {
       return json(400, { error: error.message });
     }
@@ -71,7 +72,8 @@ async function start(port) {
   // Magpie 的插件宿主以当前配置目录启动，管理请求始终发往回环地址。
   const dir = process.cwd();
   const gatewayPort = Number(process.env.MAGPIE_ADDR?.match(/:(\d+)$/)?.[1]) || 3425;
-  const app = controller(dir, gateway(dir, gatewayPort));
+  const prices = rateStore(dir);
+  const app = controller(dir, gateway(dir, gatewayPort), prices);
   const server = service(app);
   await new Promise((resolve, reject) => {
     let retryDelay = 0;
@@ -97,7 +99,8 @@ async function start(port) {
       if (retryDelay) console.info(`magpie-week-split: 端口 ${port} 已恢复`);
       // 等本轮结束再定时，慢请求不会积压，正常时每分钟启动一轮。
       const tick = async () => {
-        await app.run(null, true).catch(() => {});
+        const state = await app.run(null, true).catch(() => null);
+        if (state?.active) void prices.sync();
         if (server.listening) timer = setTimeout(tick, app.checkDelay());
       };
       let timer = setTimeout(tick, app.checkDelay());
