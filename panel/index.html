@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Codex 周额度</title>
+<style>/*STYLE*/</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Codex 周额度</h1>
+    <span class="badge" id="state">正在连接</span>
+    <button id="refresh" title="刷新数据" aria-label="刷新数据"><span aria-hidden="true">↻</span></button>
+  </header>
+  <div id="notice" role="status" hidden></div>
+  <section id="accountBox" hidden>
+    <div class="head">
+      <label for="account">订阅账号</label>
+      <select id="account"></select>
+    </div>
+    <div class="numbers">
+      <div><span>账号本周已用</span><strong id="used"></strong></div>
+      <div><span id="estimateLabel">整周估算</span><strong id="estimate"></strong></div>
+      <div><span>下次重置</span><strong id="reset"></strong></div>
+    </div>
+    <div class="track"><div id="bar"></div></div>
+  </section>
+  <section id="budget" hidden>
+    <div class="head">
+      <h2>本周分配</h2>
+      <button class="link" id="equal">均分</button>
+      <select id="addKey" aria-label="添加网关 Key"></select>
+    </div>
+    <div id="segments" aria-hidden="true"></div>
+    <div id="rows"></div>
+    <template id="keyRow">
+      <div class="member">
+        <div class="name"><i></i><span></span></div>
+        <span class="cost"></span>
+        <input class="slider" type="range" min="0" max="100" step="0.01">
+        <label class="ratio"><input type="number" min="0.01" max="100" step="0.01" inputmode="decimal">%</label>
+        <button class="remove" title="移出分配">×</button>
+      </div>
+    </template>
+    <div id="changeNote" hidden></div>
+    <div id="help"></div>
+    <label id="seedBox" hidden>初始整周预算（可选，按 API 价估算）
+      <input id="seed" type="number" min="0.01" step="0.01" max="100000000" placeholder="留空自动采样，单位为美元">
+    </label>
+    <div class="actions">
+      <button id="stop" class="link danger" hidden>解除分配</button>
+      <button id="save" class="primary" disabled>启用分配</button>
+    </div>
+  </section>
+  <button id="emergency" class="link danger" hidden>解除分配</button>
+  <p id="foot"></p>
+</main>
+<script nonce="PAGE_NONCE" type="module">
+/*ALLOCATION*/
+const session = "SESSION_TOKEN";
+/*SCRIPT*/
+</script>
+</body>
+</html>

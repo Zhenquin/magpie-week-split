@@ -1,0 +1,27 @@
+{
+  "name": "magpie-week-split",
+  "version": "1.1.0",
+  "type": "module",
+  "main": "./index.mjs",
+  "private": true,
+  "description": "按 Codex 周额度估算为多个 Magpie 网关密钥分配预算",
+  "magpie": {
+    "name": "Codex 周额度",
+    "summary": {
+      "zh": "按比例为自选网关 Key 分配每周预算。使用本机管理密钥调整原生限额，页面和后台服务在网关本机运行。",
+      "en": "Split an estimated Codex weekly budget among selected gateway keys using Magpie's local administration API."
+    },
+    "page": {
+      "title": "Codex 周额度",
+      "file": "page/index.html",
+      "service": {
+        "port": 3597,
+        "option": "port"
+      }
+    },
+    "permissions": [],
+    "options": {
+      "port": 3597
+    }
+  }
+}
